@@ -79,10 +79,11 @@ class EnterpriseStatePatcher:
             candidate = Path(temporary) / "candidate"
             copy_atomic(source, candidate)
             with candidate.open("r+b") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_WRITE) as mapped:
-                offset, size = recipe.offset, len(recipe.original)
-                if mapped[offset:offset + size] != recipe.original:
-                    raise ValueError("License loader preimage mismatch")
-                mapped[offset:offset + size] = recipe.replacement
+                for offset, original, replacement in recipe.edits:
+                    size = len(original)
+                    if mapped[offset:offset + size] != original:
+                        raise ValueError("License loader preimage mismatch")
+                    mapped[offset:offset + size] = replacement
                 mapped.flush()
             with candidate.open("r+b") as stream:
                 os.fsync(stream.fileno())

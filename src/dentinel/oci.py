@@ -26,6 +26,7 @@ DOCKER_MANIFEST = "application/vnd.docker.distribution.manifest.v2+json"
 OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
 OCI_LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
 BINARY_PATH = "sentinel/server/altcha-sentinel"
+BINARY_PATH_V2 = "usr/local/bin/altcha-sentinel"
 START_PATH = "sentinel/server/start.sh"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 MAX_LAYER_BYTES = 16 * 1024**3
@@ -371,11 +372,12 @@ def verify_publish(image: Image) -> None:
     if not DIGEST.fullmatch(labels.get("org.dentinel.base.digest", "")):
         raise ValueError("Expected a traceable Dentinel image")
     replacement = replacement_record(image)
-    final = image.find([replacement.name, START_PATH])[replacement.name]
+    lookup = [replacement.name] if replacement.name == BINARY_PATH_V2 else [replacement.name, START_PATH]
+    final = image.find(lookup)[replacement.name]
     # A read-only view of the preceding layers, not a new on-disk manifest.
     base_view = copy.copy(image)
     base_view.layers = image.layers[:-1]
-    original = base_view.find([replacement.name, START_PATH])[replacement.name]
+    original = base_view.find(lookup)[replacement.name]
     for field in ("uid", "gid", "mode", "size", "uname", "gname", "pax_headers"):
         if original.metadata()[field] != final.metadata()[field]:
             raise ValueError(f"{mode} image changed binary metadata: {field}")
@@ -424,8 +426,10 @@ def verify_repack(base: Image, result: Image, candidate: Path, metadata: dict, *
     if labels.get("org.dentinel.base.digest") != base.digest:
         raise ValueError("Repacked image base digest does not match the actual base")
     # Full logical lookup catches later layer overrides and verifies every diff_id.
-    record = result.find([metadata["path"], START_PATH])[target_path(metadata["path"])]
-    original = base.find([metadata["path"], START_PATH])[target_path(metadata["path"])]
+    binary_target = target_path(metadata["path"])
+    lookup = [binary_target] if binary_target == BINARY_PATH_V2 else [metadata["path"], START_PATH]
+    record = result.find(lookup)[binary_target]
+    original = base.find(lookup)[binary_target]
     for field in ("uid", "gid", "mode", "size", "uname", "gname", "pax_headers"):
         expected = metadata.get(field, {} if field == "pax_headers" else None)
         if record.metadata()[field] != expected or original.metadata()[field] != expected:

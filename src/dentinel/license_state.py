@@ -184,6 +184,10 @@ class StatePatch:
     def offset(self) -> int:
         return self.sea.source_offset + self.body_start
 
+    @property
+    def edits(self) -> tuple[tuple[int, bytes, bytes], ...]:
+        return ((self.offset, self.original, self.replacement),)
+
     def details(self) -> dict:
         return {
             "recipe": RECIPE, "match_count": 1,
@@ -313,24 +317,36 @@ def locate(sea: SeaSource) -> StatePatch:
                       body_start, body_end, old, replacement, tuple(sorted(features)), tuple(sorted(limits)))
 
 
-def plan(source: Path) -> StatePatch:
+def plan(source: Path):
     with source.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        return locate(read_source(data))
+        try:
+            sea = read_source(data)
+        except ValueError as sea_error:
+            if "NODE_SEA_BLOB" not in str(sea_error):
+                raise
+            from .rust_license_state import locate as locate_rust
+            return locate_rust(data)
+        return locate(sea)
 
 
-def expected_sha256(source: Path, patch: StatePatch) -> str:
+def expected_sha256(source: Path, patch) -> str:
     digest = hashlib.sha256()
     with source.open("rb") as stream:
-        remaining = patch.offset
-        while remaining:
-            block = stream.read(min(CHUNK, remaining))
-            if not block:
-                raise ValueError("Original changed while computing patch")
-            digest.update(block)
-            remaining -= len(block)
-        if stream.read(len(patch.original)) != patch.original:
-            raise ValueError("Patch preimage bytes changed")
-        digest.update(patch.replacement)
+        cursor = 0
+        for offset, original, replacement in patch.edits:
+            remaining = offset - cursor
+            if remaining < 0:
+                raise ValueError("Overlapping or unsorted patch edits")
+            while remaining:
+                block = stream.read(min(CHUNK, remaining))
+                if not block:
+                    raise ValueError("Original changed while computing patch")
+                digest.update(block)
+                remaining -= len(block)
+            if stream.read(len(original)) != original:
+                raise ValueError("Patch preimage bytes changed")
+            digest.update(replacement)
+            cursor = offset + len(original)
         for block in iter(lambda: stream.read(CHUNK), b""):
             digest.update(block)
     return digest.hexdigest()

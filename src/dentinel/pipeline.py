@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .common import atomic_file, load_json, sha256, write_json
-from .oci import BINARY_PATH, START_PATH, Image, pack_layout, repack, target_path, validate_elf, verify_repack
+from .oci import BINARY_PATH, BINARY_PATH_V2, START_PATH, Image, pack_layout, repack, target_path, validate_elf, verify_repack
 from . import patcher
 
 
@@ -24,15 +24,31 @@ def extract(layout: Path, output: Path, lock: dict, binary_path: str = BINARY_PA
     binary_path = target_path(binary_path)
     if binary_path == START_PATH:
         raise ValueError("Binary path cannot be the startup script")
-    records = image.find([binary_path, START_PATH])
+    if binary_path == BINARY_PATH:
+        try:
+            records = image.find([BINARY_PATH, START_PATH])
+            startup_record = records[START_PATH]
+        except ValueError as exc:
+            if f"/{BINARY_PATH}" not in str(exc) or "missing" not in str(exc):
+                raise
+            binary_path = BINARY_PATH_V2
+            records = image.find([binary_path])
+            startup_record = None
+    elif binary_path == BINARY_PATH_V2:
+        records = image.find([binary_path])
+        startup_record = None
+    else:
+        records = image.find([binary_path, START_PATH])
+        startup_record = records[START_PATH]
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".extract-", dir=output.parent) as tmp:
         stage = Path(tmp) / "original"
         stage.mkdir()
         binary = image.extract(records[binary_path], stage / "altcha-sentinel")
         validate_elf(stage / "altcha-sentinel")
-        startup = image.extract(records[START_PATH], stage / "start.sh")
-        metadata = {"schema_version": 1, "source_digest": image.digest, "platform": "linux/amd64", "binary": binary, "startup": startup}
+        metadata = {"schema_version": 1, "source_digest": image.digest, "platform": "linux/amd64", "binary": binary}
+        if startup_record is not None:
+            metadata["startup"] = image.extract(startup_record, stage / "start.sh")
         write_json(stage / "manifest.json", image.manifest)
         write_json(stage / "config.json", image.config)
         write_json(stage / "source-lock.json", lock)
